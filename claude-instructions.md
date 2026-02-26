@@ -52,12 +52,16 @@ If the font has no `@fontsource` package, download the font files from the found
     "dev": "npm run build:tokens && storybook dev -p 6006",
     "build": "npm run build:tokens && storybook build",
     "check:types": "tsc --noEmit",
-    "check:tokens": "node scripts/check-tokens.js"
+    "check:tokens": "node scripts/check-tokens.js",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "test:update-snapshots": "vitest run --update"
   }
 }
 ```
 
-**Build order matters.** Always run `build:tokens` before Storybook. Token CSS files must exist before Storybook imports them. If token CSS files are missing, Storybook will fail with unresolved `@import` errors.
+**Build order matters.** Always run `build:tokens` before Storybook or tests. Token CSS files must exist before Storybook imports them. If token CSS files are missing, Storybook will fail with unresolved `@import` errors. Run tests with: `npm run build:tokens && npm test`.
 
 ---
 
@@ -841,88 +845,700 @@ The entire implementation is done when:
 
 ---
 
-## 13. Self-checks
+## 13. Automated testing suite
 
-Run these after implementing each component. Run them in this order — later checks depend on earlier ones passing.
+This section defines an exhaustive automated testing suite that replaces manual self-checks. Every check runs in CI. Tests use Vitest 4 with Playwright browser mode (Chromium headless), `@storybook/addon-vitest` for story-based testing, and `@storybook/addon-a11y` for axe-core integration.
 
-### Check 1: Build
+### 13.1 Prerequisites and setup
+
+#### Test dependencies
+
+The project should already have these from the Storybook init. Verify they exist in `devDependencies`; install any that are missing:
 
 ```bash
-npm run build:tokens && npx tsc --noEmit && npm run build
+npm install -D vitest @vitest/browser-playwright @vitest/coverage-v8 playwright @storybook/addon-vitest @storybook/addon-a11y
 ```
 
-If this fails, fix it before anything else. Common causes:
+No additional packages are required. Do not install `@testing-library/react`, `jsdom`, `pixelmatch`, or `jest-image-snapshot` separately — the Vitest browser mode with Playwright provides all rendering, DOM querying (locators), screenshot comparison (`toMatchScreenshot` with built-in pixelmatch), and DOM assertions natively.
 
-- Token JSON has invalid alias paths → check `{path}` references
-- TypeScript prop type mismatch → check interface against usage
-- Missing CSS import → verify `build/css/` files exist
+#### Dual-project Vitest configuration
 
-### Check 2: Render
+The `vite.config.ts` must define two test projects:
 
-Open every story in the Storybook dev server. Open the browser console. There must be zero errors and zero warnings that reference your component.
+```typescript
+test: {
+  projects: [
+    {
+      // Project 1: Storybook story tests (browser mode)
+      // Runs: a11y, interaction, theme, visual regression, layout, composition
+      extends: true,
+      plugins: [storybookTest({ configDir: path.join(dirname, '.storybook') })],
+      test: {
+        name: 'storybook',
+        browser: {
+          enabled: true,
+          headless: true,
+          provider: playwright({}),
+          instances: [{ browser: 'chromium' }],
+        },
+        setupFiles: ['.storybook/vitest.setup.ts'],
+      },
+    },
+    {
+      // Project 2: Node-side unit tests (no browser needed)
+      // Runs: token integrity, CSS module scanning, structure completeness
+      test: {
+        name: 'unit',
+        include: ['src/__tests__/**/*.test.ts'],
+        environment: 'node',
+      },
+    },
+  ],
+}
+```
 
-### Check 3: Token coverage
+The `storybook` project runs story-based tests in a real browser. The `unit` project runs file-system analysis tests in Node without a browser.
 
-Open the component's `.module.css` file. Visually scan for:
+#### Enable a11y test failures
 
-- Hex colors (`#...`) outside of `var()` fallbacks
-- Pixel values for spacing, radius, font-size outside of `var()` fallbacks
-- Any `rgb()`, `rgba()`, `hsl()` color function not inside a token's fallback
+In `.storybook/preview.ts`, set the a11y test mode to `'error'` so axe violations fail tests in CI:
 
-Each one found must be replaced with a `var(--ds-...)` reference, or documented as a deliberate exception with a comment explaining why.
+```typescript
+a11y: {
+  test: 'error',
+},
+```
 
-### Check 4: Theme switch
+When set to `'error'`, every story that has axe-core violations will fail as a Vitest test automatically through the addon integration. No manual `play` function is needed for basic a11y checks.
 
-In Storybook, toggle between every available theme for every story of this component. For each toggle:
+#### vitest.setup.ts
 
-- Does the background color change? (if it should)
-- Does the text color change? (if it should)
-- Do borders and shadows adapt?
-- Do interactive state colors (hover, focus) adapt?
+Ensure `.storybook/vitest.setup.ts` imports both a11y addon annotations and project annotations:
 
-If something doesn't change: open the CSS module, find the property, check whether it uses a semantic token. If it uses a primitive token directly, that's the bug — primitives don't have modes. Replace with the semantic equivalent.
+```typescript
+import * as a11yAddonAnnotations from '@storybook/addon-a11y/preview';
+import { setProjectAnnotations } from '@storybook/react-vite';
+import * as projectAnnotations from './preview';
 
-### Check 5: Variant completeness
+setProjectAnnotations([a11yAddonAnnotations, projectAnnotations]);
+```
 
-Compare the component's Figma properties (from `get_design_context` or the spec) against:
+---
 
-1. The TypeScript interface — every Figma property has a prop
-2. The CSS module — every variant value has a CSS class
-3. The story file — every variant value has a story
+### 13.2 Figma data snapshot
 
-Missing any of the three means the implementation is incomplete.
+Tests cannot call Figma MCP tools at runtime. Before writing tests, extract all Figma design data into a static JSON fixture file. Tests compare the codebase against this fixture.
 
-### Check 6: Accessibility
+#### Extraction workflow
 
-Click the "Accessibility" tab in the Storybook addon panel for every story:
+Use `figma_execute` to run this script (adapt to the actual file):
 
-- Zero violations
-- Tab to the component — is the focus ring visible?
-- If it's a button: does it have `role="button"` and an accessible name?
-- If it's an input: is there a visible or aria label?
+```javascript
+const collections = await figma.variables.getLocalVariableCollectionsAsync();
+const snapshot = { variables: [], components: [], icons: [] };
 
-### Check 7: Layout fidelity
+// 1. Variables with resolved values
+for (const c of collections) {
+  const modes = c.modes.map(m => ({ id: m.modeId, name: m.name }));
+  for (const id of c.variableIds) {
+    const v = await figma.variables.getVariableByIdAsync(id);
+    const valuesByMode = {};
+    for (const mode of modes) {
+      const val = v.valuesByMode[mode.id];
+      if (val && typeof val === 'object' && val.type === 'VARIABLE_ALIAS') {
+        const aliased = await figma.variables.getVariableByIdAsync(val.id);
+        valuesByMode[mode.name] = {
+          alias: aliased?.name,
+          resolvedValue: aliased?.valuesByMode[Object.keys(aliased.valuesByMode)[0]],
+        };
+      } else {
+        valuesByMode[mode.name] = { rawValue: val };
+      }
+    }
+    snapshot.variables.push({
+      name: v.name, collection: c.name, resolvedType: v.resolvedType, valuesByMode,
+    });
+  }
+}
 
-Compare the Storybook render against the Figma screenshot (from `get_screenshot`). Check these specifically — they are the most common sources of drift:
+// 2. Component sets with variant properties and layout
+const componentSets = figma.root.findAll(n => n.type === 'COMPONENT_SET');
+for (const cs of componentSets) {
+  const variants = [];
+  for (const child of cs.children) {
+    if (child.type !== 'COMPONENT') continue;
+    const props = {};
+    for (const [key, val] of Object.entries(child.variantProperties || {})) props[key] = val;
+    const boundVars = {};
+    if (child.boundVariables) {
+      for (const [prop, binding] of Object.entries(child.boundVariables)) {
+        if (binding?.id) {
+          const bv = await figma.variables.getVariableByIdAsync(binding.id);
+          boundVars[prop] = bv?.name;
+        }
+      }
+    }
+    variants.push({
+      variantProperties: props,
+      layout: {
+        layoutMode: child.layoutMode,
+        paddingTop: child.paddingTop, paddingRight: child.paddingRight,
+        paddingBottom: child.paddingBottom, paddingLeft: child.paddingLeft,
+        itemSpacing: child.itemSpacing, cornerRadius: child.cornerRadius,
+        width: child.width, height: child.height,
+      },
+      boundVariables: boundVars,
+    });
+  }
+  const propertyDefs = {};
+  if (cs.componentPropertyDefinitions) {
+    for (const [key, def] of Object.entries(cs.componentPropertyDefinitions)) {
+      propertyDefs[key] = {
+        type: def.type, defaultValue: def.defaultValue,
+        variantOptions: def.variantOptions || undefined,
+      };
+    }
+  }
+  snapshot.components.push({ name: cs.name, nodeId: cs.id, propertyDefinitions: propertyDefs, variants });
+}
 
-- Padding (inner spacing)
-- Gap (between children)
-- Border radius
-- Font size and weight
-- Line height (often wrong due to Figma's px-based line height)
-- Shadow blur and offset
-- Icon size relative to text
+// 3. Standalone components (icons)
+const standalones = figma.root.findAll(n => n.type === 'COMPONENT' && n.parent?.type !== 'COMPONENT_SET');
+for (const comp of standalones) {
+  snapshot.icons.push({
+    name: comp.name, nodeId: comp.id,
+    layout: { width: comp.width, height: comp.height },
+  });
+}
 
-If you cannot visually compare (headless environment), verify each CSS property value against the values returned by `get_design_context`. The token names in CSS should match the variable names reported by the MCP server.
+return snapshot;
+```
 
-### Check 8: Composition
+If the script is too large for a single `figma_execute` call, split it into three calls (variables, component sets, standalone components) and merge the results.
 
-For components that contain other components:
+#### Save the fixture
 
-- Render the parent with the default child → correct?
-- Swap the child variant (e.g., primary → secondary) → does the parent layout hold?
-- Remove the child (if optional) → does the parent render without errors?
-- Switch theme → do both parent AND child adapt?
+Write the extracted data to `src/__fixtures__/figma-snapshot.json`. This file is committed to the repository and serves as the single source of truth for all design-fidelity tests.
+
+#### When to regenerate
+
+Re-extract and overwrite the fixture whenever:
+
+- Variable collections change (new tokens, renamed tokens, changed values)
+- Component property definitions change (new variants, renamed properties)
+- Component layout changes (padding, gap, sizing)
+- A new component or icon is added
+
+After regeneration, run `npm test` — any test failure indicates the code is out of sync with the updated Figma source.
+
+---
+
+### 13.3 Test file organization
+
+```
+src/
+├── __fixtures__/
+│   └── figma-snapshot.json          # Figma design data snapshot
+├── __tests__/
+│   ├── token-integrity.test.ts      # 13.4 Token integrity
+│   ├── component-structure.test.ts  # 13.5 Component structure completeness
+│   ├── css-token-coverage.test.ts   # 13.6 CSS module token coverage
+│   └── helpers/
+│       ├── fixture-loader.ts        # Typed loader for figma-snapshot.json
+│       ├── css-scanner.ts           # CSS module hardcoded value scanner
+│       └── token-resolver.ts        # CSS variable file parser
+├── components/
+│   └── [ComponentName]/
+│       ├── [ComponentName].stories.tsx   # Contains: interaction, theme, visual, layout, composition play tests
+```
+
+- **Node-side tests** (`src/__tests__/*.test.ts`): run in the `unit` Vitest project — token integrity, CSS scanning, structure completeness
+- **Story-based tests** (`*.stories.tsx` `play` functions): run in the `storybook` Vitest project — a11y (automatic), interaction, theme, visual, layout, composition
+
+---
+
+### 13.4 Token integrity tests
+
+**File:** `src/__tests__/token-integrity.test.ts` | **Project:** `unit`
+
+#### What to test
+
+1. **Completeness — Figma → CSS.** For every variable in `figma-snapshot.json`, assert that a matching `--ds-*` custom property exists in the generated CSS files under `src/build/css/`. Variable name `color/bg/surface` must produce `--ds-color-bg-surface`.
+
+2. **Value correctness.** For primitive (single-mode) variables: parse the CSS file and assert the declared value matches the Figma raw value. Normalize colors to lowercase hex before comparing. Ensure dimensions include `px` where Figma provides unitless numbers.
+
+3. **Alias resolution.** For semantic variables that alias primitives: the CSS value should contain a `var(--ds-[primitive-name])` reference, not a raw value.
+
+4. **Mode coverage.** For every mode in the semantic collection, verify a corresponding CSS file exists. For each semantic variable, assert it has a declaration in every mode's file.
+
+5. **No orphan tokens.** Collect every `--ds-*` property from all CSS files. Any property not matching a Figma variable is an orphan — warn but do not fail (component-level code-side tokens are expected additions).
+
+6. **No duplicate declarations.** Within a single CSS file, no `--ds-*` property should appear more than once.
+
+#### Figma color normalization helper
+
+Figma stores colors as `{ r, g, b, a }` with values 0–1. Convert to hex:
+
+```typescript
+function figmaColorToHex(c: { r: number; g: number; b: number; a?: number }): string {
+  const toHex = (v: number) => Math.round(v * 255).toString(16).padStart(2, '0');
+  const hex = `#${toHex(c.r)}${toHex(c.g)}${toHex(c.b)}`;
+  return (c.a !== undefined && c.a < 1) ? `${hex}${toHex(c.a)}` : hex;
+}
+```
+
+#### Implementation pattern
+
+```typescript
+import { describe, it, expect } from 'vitest';
+import { readFileSync, existsSync } from 'node:fs';
+import snapshot from '../__fixtures__/figma-snapshot.json';
+
+function parseCSSVariables(filePath: string): Map<string, string> { /* ... */ }
+function figmaNameToCSS(name: string): string {
+  return `--ds-${name.replace(/\//g, '-').toLowerCase()}`;
+}
+
+describe('Token integrity', () => {
+  it('every Figma variable has a CSS custom property', () => { /* ... */ });
+  it('primitive values match Figma raw values', () => { /* ... */ });
+  it('semantic aliases use var() references', () => { /* ... */ });
+  it('every mode has a CSS file', () => { /* ... */ });
+  it('no duplicate declarations in any CSS file', () => { /* ... */ });
+});
+```
+
+---
+
+### 13.5 Component structure completeness tests
+
+**File:** `src/__tests__/component-structure.test.ts` | **Project:** `unit`
+
+#### What to test
+
+1. **Component file existence.** For every component in the snapshot, assert `src/components/[ComponentName]/` contains `[ComponentName].tsx`, `[ComponentName].module.css`, `[ComponentName].stories.tsx`, and `index.ts`.
+
+2. **Icon file existence.** For every icon in the snapshot, assert `src/icons/[IconName].tsx` exists.
+
+3. **Variant story coverage.** For every component set, read its `propertyDefinitions` to determine all variant values. Read the `.stories.tsx` file and assert each variant value appears in at least one story export's `args`.
+
+4. **Prop type coverage.** For every Figma property definition, assert the `.tsx` file contains a matching typed prop:
+   - Variant property `"Type"` with `["Primary", "Secondary"]` → prop with union `'primary' | 'secondary'`
+   - Boolean property `"Show Icon"` → boolean prop like `showIcon`
+   - Text property `"Label"` → string or ReactNode prop
+
+5. **Barrel export check.** Assert `src/icons/index.ts` exists and re-exports all icon components.
+
+Use `existsSync` for file checks. For story and prop coverage, read files as strings and use regex patterns — do not import or execute component files. This is static analysis only.
+
+---
+
+### 13.6 CSS module token coverage tests
+
+**File:** `src/__tests__/css-token-coverage.test.ts` | **Project:** `unit`
+
+#### What to test
+
+1. **No hardcoded colors.** Scan for hex colors (`#[0-9a-fA-F]{3,8}`), `rgb()`, `rgba()`, `hsl()`, `hsla()` outside of:
+   - `var()` fallback position (e.g., `var(--ds-color-x, #fff)` is OK)
+   - Comments
+   - Allowlist: `transparent`, `currentColor`, `inherit`
+
+2. **No hardcoded spacing/radius/font-size.** Scan for pixel values (`[0-9]+px`) in: `padding`, `margin`, `gap`, `border-radius`, `font-size`, `line-height`, `width`, `height`, `top`, `right`, `bottom`, `left`. Exclude:
+   - Values inside `var()` fallbacks
+   - Allowlisted literals: `0`, `0px`, `1px` (border-width), `2px` (outline-offset), `100%`, `50%`
+   - Comments
+
+3. **Report format.** For each violation, report: file path, line number, property, hardcoded value. Fail if any violations exist.
+
+#### Implementation pattern
+
+Build a CSS scanner helper (`src/__tests__/helpers/css-scanner.ts`) that reads a `.module.css` file, strips comments, parses declarations, checks values against violation patterns, and returns an array of `{ file, line, property, value, suggestion }` objects. The suggestion recommends the likely token name based on the value.
+
+```typescript
+describe('CSS token coverage', () => {
+  const cssFiles = globSync('src/components/**/*.module.css');
+  it.each(cssFiles)('%s has no hardcoded colors', (file) => { /* ... */ });
+  it.each(cssFiles)('%s has no hardcoded spacing values', (file) => { /* ... */ });
+});
+```
+
+---
+
+### 13.7 Theme switching tests
+
+**Location:** Inside each component's `.stories.tsx` | **Project:** `storybook`
+
+#### What to test
+
+For every component, create a `ThemeSwitching` story with a `play` function that:
+
+1. Reads computed CSS property values from the rendered element
+2. Switches `data-theme` on the document root
+3. Re-reads the same properties
+4. Asserts the values differ
+
+```typescript
+export const ThemeSwitching: Story = {
+  play: async ({ canvasElement }) => {
+    const root = canvasElement.ownerDocument.documentElement;
+    const element = canvasElement.querySelector('[class*="root"]')!;
+    const getComputed = (prop: string) => getComputedStyle(element).getPropertyValue(prop);
+
+    root.setAttribute('data-theme', 'light');
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const lightBg = getComputed('background-color');
+
+    root.setAttribute('data-theme', 'dark');
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const darkBg = getComputed('background-color');
+
+    expect(lightBg).not.toBe(darkBg);
+    root.setAttribute('data-theme', 'light'); // Restore
+  },
+};
+```
+
+#### Rules
+
+- Test at least `background-color` and `color` on every component. Add `border-color` and `box-shadow` if the component uses those tokens.
+- If a property does not change between themes, it means the CSS uses a primitive token instead of a semantic one — this is a bug.
+- Always restore the original theme at the end to avoid polluting other tests.
+- Use `getComputedStyle` (not `element.style`) to read resolved values.
+
+---
+
+### 13.8 Accessibility tests
+
+**Location:** Automatic via addon + manual `play` functions | **Project:** `storybook`
+
+#### Automatic axe-core
+
+With `a11y.test: 'error'` in preview.ts and the addon wired in vitest.setup.ts, every story automatically runs axe-core when executed as a Vitest test. No additional code needed — violations fail the test.
+
+To disable for a specific story: `parameters: { a11y: { test: 'off' } }`.
+To configure rules: `parameters: { a11y: { config: { rules: [{ id: 'rule-id', enabled: false }] } } }`.
+
+#### Focus-visible tests
+
+Automatic axe checks do not verify visual focus indicators. Add explicit tests for every interactive component:
+
+```typescript
+export const FocusVisible: Story = {
+  play: async ({ canvas }) => {
+    const button = canvas.getByRole('button');
+    await userEvent.tab();
+    await expect.element(button).toHaveFocus();
+    const el = button.element();
+    const outlineWidth = parseFloat(getComputedStyle(el).outlineWidth);
+    expect(outlineWidth).toBeGreaterThan(0);
+    expect(getComputedStyle(el).outlineStyle).not.toBe('none');
+  },
+};
+```
+
+#### Disabled state
+
+```typescript
+export const DisabledAccessibility: Story = {
+  args: { disabled: true },
+  play: async ({ canvas }) => {
+    const button = canvas.getByRole('button');
+    await expect.element(button).toBeDisabled();
+  },
+};
+```
+
+---
+
+### 13.9 Visual regression tests
+
+**Location:** Inside each component's `.stories.tsx` | **Project:** `storybook`
+
+Visual regression tests use Vitest browser mode's built-in `toMatchScreenshot()` matcher (pixelmatch under the hood). Screenshots are stored in `__screenshots__/` directories alongside test files.
+
+#### Per-variant, per-theme screenshots
+
+Create one visual regression story per variant to pinpoint exactly which variant regressed:
+
+```typescript
+export const PrimaryMediumVisual: Story = {
+  args: { variant: 'primary', size: 'medium' },
+  play: async ({ canvas, canvasElement }) => {
+    const root = canvasElement.ownerDocument.documentElement;
+    const component = canvas.getByRole('button');
+
+    for (const theme of ['light', 'dark']) {
+      root.setAttribute('data-theme', theme);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      await expect.element(component).toMatchScreenshot(`primary-medium-${theme}`);
+    }
+    root.setAttribute('data-theme', 'light');
+  },
+};
+```
+
+#### Pixelmatch threshold
+
+```typescript
+await expect.element(component).toMatchScreenshot('name', {
+  comparatorName: 'pixelmatch',
+  comparatorOptions: {
+    threshold: 0.1,                    // Color sensitivity (0=strict, 1=lenient)
+    allowedMismatchedPixelRatio: 0.01, // Allow up to 1% pixel difference
+  },
+});
+```
+
+Start with `0.01` / `0.1`. If flaky from font rendering, increase to `0.02` / `0.2`. Document the chosen values.
+
+#### Updating baselines
+
+```bash
+npm run test:update-snapshots
+```
+
+Review diffs in version control before committing.
+
+#### Figma-to-Storybook visual comparison workflow
+
+This is a two-phase process — tests cannot call Figma MCP at runtime. Claude Code performs the comparison during development, not during CI.
+
+**Phase 1 — Capture Figma reference (Claude Code, pre-test):**
+
+1. For each component variant, use `figma_execute` to get the variant's node ID from the component set.
+2. Call `figma_capture_screenshot` with each variant's node ID. Save the returned image.
+
+**Phase 2 — Compare against Storybook render (Claude Code, iterative):**
+
+1. Run `npm test` to generate Storybook screenshots in `__screenshots__/`.
+2. Visually compare the Figma screenshot against the Storybook output.
+3. If they do not match:
+   a. Identify the CSS property causing drift (padding, color, radius, gap, font-size, shadow).
+   b. Trace the property in the CSS module.
+   c. Fix the value (should be a token reference mismatch or wrong token).
+   d. Re-run the test.
+   e. Repeat until the Storybook render matches the Figma reference.
+4. When satisfied, the Storybook screenshot becomes the committed baseline for CI.
+
+**This loop must execute for every variant of every component under every theme.** It is the most time-consuming step.
+
+---
+
+### 13.10 Layout fidelity tests
+
+**Location:** Inside each component's `.stories.tsx` | **Project:** `storybook`
+
+Layout fidelity tests compare computed CSS properties against the Figma snapshot values. They catch drift that visual regression might miss (e.g., correct look but wrong token).
+
+#### What to compare
+
+| CSS property | Figma snapshot field | Tolerance |
+|---|---|---|
+| `padding-top/right/bottom/left` | `paddingTop/Right/Bottom/Left` | exact (px) |
+| `gap` | `itemSpacing` | exact (px) |
+| `border-radius` | `cornerRadius` | exact (px) |
+| `font-size` | bound font-size variable | exact (px) |
+| `line-height` | bound line-height variable | exact (px) |
+| `box-shadow` | effect style values | parsed comparison |
+| `flex-direction` | `layoutMode` | `HORIZONTAL` → `row`, `VERTICAL` → `column` |
+
+#### Implementation pattern
+
+```typescript
+import figmaSnapshot from '../../__fixtures__/figma-snapshot.json';
+
+export const LayoutFidelity: Story = {
+  play: async ({ canvas }) => {
+    const element = canvas.getByRole('button').element();
+    const computed = getComputedStyle(element);
+
+    const componentData = figmaSnapshot.components.find(c => c.name === 'Button');
+    const variant = componentData?.variants.find(
+      v => v.variantProperties.Type === 'Primary' && v.variantProperties.Size === 'Medium'
+    );
+
+    expect(computed.paddingTop).toBe(`${variant.layout.paddingTop}px`);
+    expect(computed.paddingRight).toBe(`${variant.layout.paddingRight}px`);
+    expect(computed.paddingBottom).toBe(`${variant.layout.paddingBottom}px`);
+    expect(computed.paddingLeft).toBe(`${variant.layout.paddingLeft}px`);
+    expect(computed.gap).toBe(`${variant.layout.itemSpacing}px`);
+    expect(computed.borderRadius).toBe(`${variant.layout.cornerRadius}px`);
+  },
+};
+```
+
+Normalize zero values: `getComputedStyle` may return `'0px'` or `'normal'`. Figma stores `0`. Compare as numbers when needed.
+
+---
+
+### 13.11 Composition tests
+
+**Location:** Inside composed component story files | **Project:** `storybook`
+
+#### What to test
+
+1. **Default child renders.** Render the parent with default children. Assert both parent and child elements are in the document.
+
+```typescript
+export const DefaultComposition: Story = {
+  play: async ({ canvas }) => {
+    const card = canvas.getByRole('article');
+    await expect.element(card).toBeInTheDocument();
+    const button = canvas.getByRole('button');
+    await expect.element(button).toBeInTheDocument();
+  },
+};
+```
+
+2. **Child variant swap.** Pass a different child variant via props. Assert the child renders with the correct content.
+
+```typescript
+export const SecondaryButtonInCard: Story = {
+  args: { action: <Button variant="secondary">Cancel</Button> },
+  play: async ({ canvas }) => {
+    const button = canvas.getByRole('button', { name: 'Cancel' });
+    await expect.element(button).toBeInTheDocument();
+  },
+};
+```
+
+3. **Optional child omitted.** Render the parent without an optional child. Assert no errors and the parent layout holds.
+
+4. **Theme propagation.** Switch theme and verify both parent and child change computed colors.
+
+```typescript
+export const ThemePropagation: Story = {
+  play: async ({ canvas, canvasElement }) => {
+    const root = canvasElement.ownerDocument.documentElement;
+    const card = canvasElement.querySelector('[class*="root"]')!;
+    const button = canvas.getByRole('button').element();
+
+    root.setAttribute('data-theme', 'light');
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const lightCardBg = getComputedStyle(card).backgroundColor;
+    const lightBtnBg = getComputedStyle(button).backgroundColor;
+
+    root.setAttribute('data-theme', 'dark');
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(getComputedStyle(card).backgroundColor).not.toBe(lightCardBg);
+    expect(getComputedStyle(button).backgroundColor).not.toBe(lightBtnBg);
+
+    root.setAttribute('data-theme', 'light');
+  },
+};
+```
+
+---
+
+### 13.12 CI integration
+
+#### GitHub Actions workflow
+
+Create `.github/workflows/test.yml`:
+
+```yaml
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Build tokens
+        run: npm run build:tokens
+
+      - name: Type check
+        run: npx tsc --noEmit
+
+      - name: Run tests
+        run: npm test
+
+      - name: Upload screenshot diffs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshot-diffs
+          path: |
+            **/__screenshots__/**/*-diff.png
+            **/__screenshots__/**/*-actual.png
+```
+
+#### Key CI notes
+
+- **Playwright install is required.** `npx playwright install --with-deps chromium` installs the Chromium binary and system dependencies on Ubuntu. Without this, browser tests fail.
+- **Build tokens before tests.** Token CSS files must exist before story tests render components.
+- **Upload screenshot diffs on failure.** The `__screenshots__` directory contains `-diff.png` and `-actual.png` files showing what changed. Upload as artifacts for debugging.
+- **Node 22+** for Storybook 10.x ESM support.
+
+#### Relationship to deploy workflow
+
+The existing `deploy-storybook.yml` builds and deploys to GitHub Pages. Add a `needs: test` dependency so Storybook is only deployed if tests pass. Do not block deploy on screenshot diffs during initial setup — visual regression baselines may not exist yet.
+
+---
+
+### 13.13 Test execution summary
+
+```bash
+# Run all tests
+npm run build:tokens && npm test
+
+# Run only node-side tests (tokens, CSS scanning, structure)
+npx vitest run --project unit
+
+# Run only story-based tests (a11y, interaction, visual, theme, layout, composition)
+npx vitest run --project storybook
+
+# Run with coverage
+npm run test:coverage
+
+# Update visual regression baselines
+npm run test:update-snapshots
+```
+
+#### Expected test count per component
+
+For a component with V variants and T themes:
+
+| Test category | Count formula | Example (2 variants, 2 themes) |
+|---|---|---|
+| A11y (automatic) | V + extra stories | ~4–6 |
+| Visual regression | V × T | 4 |
+| Theme switching | 1 | 1 |
+| Layout fidelity | V | 2 |
+| Interaction | 1+ per interactive | 1–2 |
+| Focus-visible | 1 per interactive | 1 |
+| Composition | 2–4 per composed | 3 |
+
+Total per component: approximately `(3 × V × T) + 5`. For a system with 5 components, 3 variants each, 2 themes: ~100 tests.
+
+#### Diagnostic order when tests fail
+
+1. **Token integrity** → Fixture out of date or token JSON alias wrong. Regenerate fixture or fix JSON.
+2. **Component structure** → Missing file. Create it.
+3. **CSS coverage** → Hardcoded value in CSS module. Replace with `var(--ds-...)`.
+4. **A11y** → axe-core violation. Fix HTML (add aria-label, fix contrast, add alt text).
+5. **Theme switching** → Primitive token used instead of semantic. Replace the token.
+6. **Visual regression** → Render changed. If intentional, update baselines. If not, trace the CSS diff.
+7. **Layout fidelity** → Computed property drifted from Figma. Check token and its resolved value.
+8. **Composition** → Child issue surfacing in parent. Fix the child first.
 
 ---
 

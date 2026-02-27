@@ -1,0 +1,40 @@
+{
+  "color": {
+    "bg": {
+      "surface": {
+        "$type": "color",
+        "$value": "{white}",
+        "$description": "Default surface background"
+      },
+      "surface-raised": {
+        "$type": "color",
+        "$value": "{gray.50}",
+        "$description": "Raised surface background (cards, panels)"
+      }
+    },
+    "text": {
+      "primary": {
+        "$type": "color",
+        "$value": "{gray.900}",
+        "$description": "Primary text color"
+      },
+      "secondary": {
+        "$type": "color",
+        "$value": "#5f6368",
+        "$description": "Secondary text color. Hardcoded in Figma — no primitive alias"
+      }
+    },
+    "action": {
+      "primary": {
+        "$type": "color",
+        "$value": "{blue.500}",
+        "$description": "Primary action color"
+      },
+      "primary-subtle": {
+        "$type": "color",
+        "$value": "{blue.50}",
+        "$description": "Subtle primary action color"
+      }
+    }
+  }
+}

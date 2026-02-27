@@ -1,0 +1,20 @@
+{
+  "$description": "Component-scoped tokens for interaction states not present in Figma",
+  "component": {
+    "focus-ring": {
+      "$type": "color",
+      "$value": "{color.action.primary}",
+      "$description": "Focus ring color — code-side addition"
+    },
+    "transition-duration": {
+      "$type": "dimension",
+      "$value": "150ms",
+      "$description": "Default transition duration — code-side addition"
+    },
+    "opacity-disabled": {
+      "$type": "number",
+      "$value": 0.5,
+      "$description": "Disabled element opacity — code-side addition"
+    }
+  }
+}

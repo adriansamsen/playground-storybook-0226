@@ -1,20 +1,44 @@
-import type { Preview } from '@storybook/react-vite'
+import type { Preview, Renderer } from '@storybook/react-vite';
+import { withThemeByDataAttribute } from '@storybook/addon-themes';
+
+import '../src/build/css/variables.light.css';
+import '../src/build/css/variables.dark.css';
+
+import '../src/styles/global.css';
 
 const preview: Preview = {
+  tags: ['autodocs'],
+  decorators: [
+    withThemeByDataAttribute<Renderer>({
+      themes: {
+        Light: 'light',
+        Dark: 'dark',
+      },
+      defaultTheme: 'Light',
+      attributeName: 'data-theme',
+    }),
+  ],
   parameters: {
+    layout: 'centered',
     controls: {
       matchers: {
-       color: /(background|color)$/i,
-       date: /Date$/i,
+        color: /(background|color)$/i,
+        date: /Date$/i,
       },
     },
-
     a11y: {
-      // 'todo' - show a11y violations in the test UI only
-      // 'error' - fail CI on a11y violations
-      // 'off' - skip a11y checks entirely
-      test: 'todo'
-    }
+      test: 'error',
+    },
+    options: {
+      storySort: {
+        order: [
+          'Primitives',
+          'Elements',
+          'Patterns',
+          '*',
+        ],
+      },
+    },
   },
 };
 

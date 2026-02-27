@@ -1,0 +1,58 @@
+/* Base styles — shared across all variants */
+.root {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--ds-spacing-md);
+  background-color: var(--ds-color-bg-surface-raised);
+  border-radius: var(--ds-radius-md);
+  overflow: hidden;
+}
+
+/* Title */
+.title {
+  font-weight: 700;
+  color: var(--ds-color-text-primary);
+  line-height: var(--ds-font-lineheight-tight);
+}
+
+/* Description */
+.description {
+  font-weight: 400;
+  color: var(--ds-color-text-secondary);
+  line-height: var(--ds-font-lineheight-normal);
+}
+
+/* Action container */
+.action {
+  display: flex;
+}
+
+/* Layout: Default — padding 24px (lg), title 18px, description 14px */
+.default {
+  padding: var(--ds-spacing-lg);
+}
+
+.default .title {
+  /* TODO: Figma hardcodes 18px here — mapped to between font/size/md (16px) and font/size/lg (20px), using closest: lg for visual match */
+  font-size: var(--ds-font-size-lg);
+}
+
+.default .description {
+  font-size: var(--ds-font-size-sm);
+}
+
+/* Layout: Compact — padding 16px (md), title 17px, description 13px */
+.compact {
+  padding: var(--ds-spacing-md);
+}
+
+.compact .title {
+  /* TODO: Figma hardcodes 17px here — no exact token match, using font/size/md (16px) as nearest */
+  font-size: var(--ds-font-size-md);
+}
+
+.compact .description {
+  /* TODO: Figma hardcodes 13px here — no exact token match, using font/size/xs (12px) as nearest */
+  font-size: var(--ds-font-size-xs);
+}

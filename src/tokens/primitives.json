@@ -1,0 +1,101 @@
+{
+  "blue": {
+    "500": {
+      "$type": "color",
+      "$value": "#1a73e8",
+      "$description": "Primary blue"
+    },
+    "50": {
+      "$type": "color",
+      "$value": "#e8f0fe",
+      "$description": "Subtle blue tint"
+    }
+  },
+  "gray": {
+    "900": {
+      "$type": "color",
+      "$value": "#1a1a2e",
+      "$description": "Darkest gray"
+    },
+    "50": {
+      "$type": "color",
+      "$value": "#f8f9fa",
+      "$description": "Lightest gray"
+    }
+  },
+  "white": {
+    "$type": "color",
+    "$value": "#ffffff",
+    "$description": "White"
+  },
+  "spacing": {
+    "sm": {
+      "$type": "dimension",
+      "$value": "8px",
+      "$description": "Small spacing"
+    },
+    "md": {
+      "$type": "dimension",
+      "$value": "16px",
+      "$description": "Medium spacing"
+    },
+    "lg": {
+      "$type": "dimension",
+      "$value": "24px",
+      "$description": "Large spacing"
+    }
+  },
+  "radius": {
+    "md": {
+      "$type": "dimension",
+      "$value": "8px",
+      "$description": "Medium border radius"
+    }
+  },
+  "font": {
+    "size": {
+      "xs": {
+        "$type": "dimension",
+        "$value": "12px",
+        "$description": "Extra small font size"
+      },
+      "sm": {
+        "$type": "dimension",
+        "$value": "14px",
+        "$description": "Small font size"
+      },
+      "md": {
+        "$type": "dimension",
+        "$value": "16px",
+        "$description": "Medium font size"
+      },
+      "lg": {
+        "$type": "dimension",
+        "$value": "20px",
+        "$description": "Large font size"
+      },
+      "xl": {
+        "$type": "dimension",
+        "$value": "24px",
+        "$description": "Extra large font size"
+      },
+      "2xl": {
+        "$type": "dimension",
+        "$value": "32px",
+        "$description": "2x large font size"
+      }
+    },
+    "lineheight": {
+      "tight": {
+        "$type": "number",
+        "$value": 1.25,
+        "$description": "Tight line height"
+      },
+      "normal": {
+        "$type": "number",
+        "$value": 1.5,
+        "$description": "Normal line height"
+      }
+    }
+  }
+}

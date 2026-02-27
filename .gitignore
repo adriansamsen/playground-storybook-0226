@@ -23,5 +23,8 @@ dist-ssr
 *.sln
 *.sw?
 
+# Generated token CSS
+src/build/css/
+
 *storybook.log
 storybook-static

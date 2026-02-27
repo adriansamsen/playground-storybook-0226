@@ -1,0 +1,12 @@
+@import '@fontsource-variable/inter';
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  font-family: 'Inter Variable', 'Inter', system-ui, -apple-system, sans-serif;
+  font-size: var(--ds-font-size-md, 16px);
+  line-height: var(--ds-font-lineheight-normal, 1.5);
+  color: var(--ds-color-text-primary);
+  background-color: var(--ds-color-bg-surface);
+  -webkit-font-smoothing: antialiased;
+}
